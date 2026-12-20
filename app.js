@@ -9,11 +9,23 @@ const MT_MODELS = {
 };
 
 // ---------- настройки ----------
-const S_KEYS = ['myLang', 'mode', 'audioMode', 'engine', 'whisperModel', 'mtModel', 'silence', 'sens', 'rate', 'micSel'];
+const S_KEYS = ['myLang', 'mode', 'audioMode', 'engine', 'whisperModel', 'compute', 'mtModel', 'silence', 'sens', 'rate', 'micSel'];
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const cfg = {};
 function loadCfg() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem('rjt-cfg') || '{}'); } catch {}
+  // iPhone: по умолчанию лёгкий режим (у Safari жёсткий лимит памяти)
+  if (IS_IOS && !saved._iosDefaults) { saved.whisperModel = 'onnx-community/whisper-tiny'; saved.compute = 'wasm'; saved._iosDefaults = 1; }
+  // прошлая загрузка оборвалась (вкладка упала) — понижаем настройки
+  try {
+    if (localStorage.getItem('rjt-loading')) {
+      localStorage.removeItem('rjt-loading'); localStorage.removeItem('rjt-loaded');
+      crashNote = 'Прошлая загрузка моделей оборвалась (скорее всего, не хватило памяти). Включил облегчённый режим: Whisper tiny, процессор, перевод Opus-MT.';
+      saved.whisperModel = 'onnx-community/whisper-tiny'; saved.compute = 'wasm'; saved.mtModel = 'opus';
+    }
+  } catch {}
+  cfg._iosDefaults = saved._iosDefaults;
   for (const k of S_KEYS) {
     const el = $(k);
     if (saved[k] != null && (!el.options || [...el.options].some(o => o.value === saved[k]))) el.value = saved[k];
@@ -23,6 +35,7 @@ function loadCfg() {
   }
   showVals();
 }
+let crashNote = '';
 function saveCfg() { try { localStorage.setItem('rjt-cfg', JSON.stringify(cfg)); } catch {} }
 function showVals() {
   $('silVal').textContent = cfg.silence; $('sensVal').textContent = cfg.sens; $('rateVal').textContent = cfg.rate;
@@ -31,7 +44,7 @@ const other = (l) => (l === 'en' ? 'ru' : 'en');
 function onCfg(k) {
   showVals();
   $('pairCard').hidden = cfg.mode !== 'pair';
-  if (['myLang', 'engine', 'whisperModel', 'mtModel'].includes(k)) { ready.asr = ready.mt = false; renderChecks(); }
+  if (['myLang', 'engine', 'whisperModel', 'mtModel', 'compute'].includes(k)) { ready.asr = ready.mt = false; renderChecks(); }
   if (k === 'micSel' && micStream) openMic();
 }
 
@@ -99,12 +112,13 @@ function setLoad(t) { loadText = t; const el = $('loadStatus'); if (el) el.textC
 async function loadModels() {
   $('loadBtn').disabled = true; dlFiles.clear(); $('dl').style.width = '0';
   const my = cfg.myLang, to = other(my);
+  try { localStorage.setItem('rjt-loading', '1'); } catch {}
   try {
     try { if (navigator.storage?.persist) persistInfo = (await navigator.storage.persist()) ? 'закреплено' : 'может очищаться браузером'; } catch {}
     try { const e = await navigator.storage?.estimate?.(); if (e) persistInfo += `, занято ${(e.usage / 1e6).toFixed(0)} МБ`; } catch {}
     initVoices();
     if (cfg.engine === 'whisper') {
-      await load('asr', { type: 'loadAsr', model: cfg.whisperModel, device: 'auto' });
+      await load('asr', { type: 'loadAsr', model: cfg.whisperModel, device: cfg.compute || 'auto' });
     } else {
       await checkSystemAsr(true);
     }
@@ -121,7 +135,7 @@ async function loadModels() {
     try { localStorage.setItem('rjt-loaded', '1'); } catch {}
   } catch (e) {
     setLoad('Ошибка загрузки: ' + e.message + (navigator.onLine ? '' : ' (нет интернета, а моделей нет в кэше)'));
-  } finally { $('loadBtn').disabled = false; renderChecks(); }
+  } finally { try { localStorage.removeItem('rjt-loading'); } catch {} $('loadBtn').disabled = false; renderChecks(); }
 }
 
 // ---------- голос (TTS) ----------
@@ -531,7 +545,7 @@ async function scan() {
 }
 
 // ---------- запуск ----------
-loadCfg(); onCfg(); netStatus(); initVoices(); renderChecks(); peerStatus(); updateState();
+loadCfg(); saveCfg(); onCfg(); netStatus(); if (crashNote) note(crashNote); initVoices(); renderChecks(); peerStatus(); updateState();
 addEventListener('online', netStatus); addEventListener('offline', netStatus);
 $('startBtn').onclick = () => (running ? stop() : start());
 $('micBtn').onclick = openMic;

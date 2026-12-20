@@ -1,5 +1,5 @@
 // Офлайн-кэш файлов приложения. Модели кэширует сама библиотека (Cache Storage "transformers-cache").
-const V = 'rjt-v1';
+const V = 'rjt-v2';
 const LIB_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
 const CORE = ['./', './index.html', './style.css', './app.js', './worker.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './lib/jsQR.js', './lib/qrcode.mjs',

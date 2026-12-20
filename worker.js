@@ -36,7 +36,7 @@ async function hasWebGPU() {
 async function loadAsr({ model, device }) {
   if (asr && asrInfo?.model === model && asrInfo?.req === device) return asrInfo;
   if (asr) { try { await asr.dispose(); } catch {} asr = null; }
-  let tryGpu = device === 'webgpu' || (device === 'auto' && await hasWebGPU());
+  const tryGpu = device === 'webgpu' || (device === 'auto' && await hasWebGPU());
   const attempts = tryGpu
     ? [{ device: 'webgpu', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' } },
        { device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' } }]

@@ -81,6 +81,13 @@
         <option value="onnx-community/whisper-small">small — точнее, медленнее, ~250 МБ+</option>
       </select>
     </label>
+    <label>Вычисления
+      <select id="compute">
+        <option value="auto">Авто (видеокарта, если есть)</option>
+        <option value="webgpu">Видеокарта (WebGPU)</option>
+        <option value="wasm">Процессор (меньше памяти)</option>
+      </select>
+    </label>
     <label>Модель перевода
       <select id="mtModel">
         <option value="opus">Opus-MT (маленькая, быстрая)</option>
