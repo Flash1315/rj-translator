@@ -1,0 +1,104 @@
+// Распознавание (Whisper) и перевод (Opus-MT / NLLB) в отдельном потоке.
+import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
+
+const LIB = new URL('./lib/', self.location.href).href;
+env.allowLocalModels = false;
+env.useWasmCache = false; // wasm уже кэширует service worker
+{
+  const w = env.backends.onnx.wasm;
+  const old = w.wasmPaths;
+  const plain = old && typeof old === 'object' && old.mjs && !String(old.mjs).includes('asyncify');
+  w.wasmPaths = plain
+    ? { mjs: LIB + 'ort-wasm-simd-threaded.mjs', wasm: LIB + 'ort-wasm-simd-threaded.wasm' }
+    : { mjs: LIB + 'ort-wasm-simd-threaded.asyncify.mjs', wasm: LIB + 'ort-wasm-simd-threaded.asyncify.wasm' };
+}
+
+let asr = null, asrInfo = null;
+let mt = null, mtInfo = null;
+let chain = Promise.resolve();
+const queue = fn => (chain = chain.then(fn, fn));
+
+const post = (m) => self.postMessage(m);
+const progress = (what) => (p) => {
+  if (p.status === 'progress' || p.status === 'progress_total') {
+    post({ type: 'progress', what, file: p.file || '', loaded: p.loaded || 0, total: p.total || 0 });
+  }
+};
+
+async function hasWebGPU() {
+  try {
+    if (!self.navigator?.gpu) return false;
+    const a = await navigator.gpu.requestAdapter();
+    return !!a;
+  } catch { return false; }
+}
+
+async function loadAsr({ model, device }) {
+  if (asr && asrInfo?.model === model && asrInfo?.req === device) return asrInfo;
+  if (asr) { try { await asr.dispose(); } catch {} asr = null; }
+  let tryGpu = device === 'webgpu' || (device === 'auto' && await hasWebGPU());
+  const attempts = tryGpu
+    ? [{ device: 'webgpu', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' } },
+       { device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' } }]
+    : [{ device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' } }];
+  let lastErr;
+  for (const a of attempts) {
+    try {
+      asr = await pipeline('automatic-speech-recognition', model, { ...a, progress_callback: progress('asr') });
+      // прогрев: первый вызов компилирует шейдеры/графы
+      const t = performance.now();
+      await asr(new Float32Array(16000), { language: 'en', task: 'transcribe' });
+      asrInfo = { model, req: device, device: a.device, warm: Math.round(performance.now() - t) };
+      return asrInfo;
+    } catch (e) { lastErr = e; asr = null; }
+  }
+  throw lastErr;
+}
+
+const NLLB = { en: 'eng_Latn', ru: 'rus_Cyrl' };
+async function loadMt({ model, from, to }) {
+  const key = model + from + to;
+  if (mt && mtInfo?.key === key) return mtInfo;
+  if (mt) { try { await mt.dispose(); } catch {} mt = null; }
+  mt = await pipeline('translation', model, { device: 'wasm', dtype: 'q8', progress_callback: progress('mt') });
+  mtInfo = { key, model, from, to, nllb: /nllb/i.test(model) };
+  const t = performance.now();
+  await runMt('Hello');
+  mtInfo.warm = Math.round(performance.now() - t);
+  return mtInfo;
+}
+
+async function runMt(text) {
+  const opt = { max_new_tokens: 256 };
+  if (mtInfo.nllb) { opt.src_lang = NLLB[mtInfo.from]; opt.tgt_lang = NLLB[mtInfo.to]; }
+  const out = await mt(text, opt);
+  return (Array.isArray(out) ? out[0] : out).translation_text || '';
+}
+
+self.onmessage = (ev) => {
+  const m = ev.data;
+  if (m.type === 'online') { env.allowRemoteModels = !!m.online; return; }
+  queue(async () => {
+    try {
+      if (m.type === 'loadAsr') {
+        const info = await loadAsr(m);
+        post({ type: 'ready', what: 'asr', info });
+      } else if (m.type === 'loadMt') {
+        const info = await loadMt(m);
+        post({ type: 'ready', what: 'mt', info });
+      } else if (m.type === 'asr') {
+        if (!asr) throw new Error('Модель распознавания не загружена');
+        const t = performance.now();
+        const r = await asr(m.audio, { language: m.lang, task: 'transcribe' });
+        post({ type: 'asrResult', id: m.id, text: (r.text || '').trim(), ms: Math.round(performance.now() - t) });
+      } else if (m.type === 'mt') {
+        if (!mt) throw new Error('Модель перевода не загружена');
+        const t = performance.now();
+        const text = await runMt(m.text);
+        post({ type: 'mtResult', id: m.id, text: text.trim(), ms: Math.round(performance.now() - t) });
+      }
+    } catch (e) {
+      post({ type: 'error', what: m.type, id: m.id, message: String(e?.message || e) });
+    }
+  });
+};

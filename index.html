@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>RJ Переводчик</title>
+<meta name="theme-color" content="#0e1726">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>RJ Переводчик <small>тест</small></h1>
+  <span id="net" class="pill">…</span>
+</header>
+
+<main>
+  <!-- ЖИВОЙ РЕЖИМ -->
+  <section id="live" class="card live">
+    <div class="row between">
+      <div id="state" class="state idle">Остановлено</div>
+      <div id="peer" class="pill">нет связи</div>
+    </div>
+    <div class="meter"><div id="level"></div><div id="thr"></div></div>
+    <div id="interim" class="interim"></div>
+    <button id="startBtn" class="big">▶ Старт</button>
+    <div id="log" class="log"></div>
+  </section>
+
+  <!-- СВЯЗЬ -->
+  <section id="pairCard" class="card">
+    <h2>Связь между телефонами</h2>
+    <p class="hint">Оба телефона в одной сети Wi-Fi или один раздаёт точку доступа (интернет не нужен). Сначала нажмите «Включить микрофон» ниже.</p>
+    <div class="row">
+      <button id="hostBtn">Создать связь (показать QR)</button>
+      <button id="joinBtn">Подключиться (сканировать QR)</button>
+    </div>
+    <div id="pairStep" class="hint"></div>
+    <div id="qr" class="qr"></div>
+    <div id="scanWrap" class="scan" hidden>
+      <video id="video" playsinline muted></video>
+      <button id="scanStop" class="ghost">Отмена</button>
+    </div>
+    <button id="scanAnswerBtn" hidden>Сканировать ответный QR</button>
+  </section>
+
+  <!-- НАСТРОЙКИ -->
+  <section class="card">
+    <h2>Настройки</h2>
+    <label>Я говорю / I speak
+      <select id="myLang">
+        <option value="en">English → перевод на русский</option>
+        <option value="ru">Русский → перевод на английский</option>
+      </select>
+    </label>
+    <label>Режим
+      <select id="mode">
+        <option value="pair">Два телефона</option>
+        <option value="solo">Один телефон (проверка скорости)</option>
+      </select>
+    </label>
+    <label>Звук
+      <select id="audioMode">
+        <option value="speaker">Без наушников (микрофон глохнет, пока звучит перевод)</option>
+        <option value="phones">В наушниках (без паузы микрофона)</option>
+      </select>
+    </label>
+    <label>Распознавание
+      <select id="engine">
+        <option value="whisper">Whisper (Android и iPhone)</option>
+        <option value="system">Системное офлайн (Chrome на Android, потоковое)</option>
+      </select>
+    </label>
+    <label>Модель Whisper
+      <select id="whisperModel">
+        <option value="onnx-community/whisper-tiny">tiny — быстрее всего, хуже точность</option>
+        <option value="onnx-community/whisper-base" selected>base — баланс</option>
+        <option value="onnx-community/whisper-small">small — точнее, медленнее, ~250 МБ+</option>
+      </select>
+    </label>
+    <label>Модель перевода
+      <select id="mtModel">
+        <option value="opus">Opus-MT (маленькая, быстрая)</option>
+        <option value="nllb">NLLB-600M (крупнее, как в RTranslator)</option>
+      </select>
+    </label>
+    <label>Микрофон
+      <select id="micSel"><option value="">По умолчанию</option></select>
+    </label>
+    <label>Пауза конца фразы: <b id="silVal"></b> мс
+      <input id="silence" type="range" min="300" max="1500" step="50" value="700">
+    </label>
+    <label>Чувствительность микрофона: <b id="sensVal"></b>
+      <input id="sens" type="range" min="1" max="10" step="1" value="5">
+    </label>
+    <label>Скорость голоса: <b id="rateVal"></b>
+      <input id="rate" type="range" min="0.8" max="1.8" step="0.1" value="1.1">
+    </label>
+  </section>
+
+  <!-- ПОДГОТОВКА -->
+  <section class="card">
+    <h2>Подготовка (один раз с интернетом)</h2>
+    <div class="row">
+      <button id="micBtn">Включить микрофон</button>
+      <button id="loadBtn">Скачать / загрузить модели</button>
+    </div>
+    <div class="bar"><div id="dl"></div></div>
+    <ul id="checks" class="checks"></ul>
+    <p class="hint">После загрузки моделей приложение работает без интернета. Установите его на главный экран (Поделиться → «На экран Домой» на iPhone, меню ⋮ → «Установить» на Android). Экран должен оставаться включённым.</p>
+  </section>
+</main>
+
+<script src="lib/jsQR.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
