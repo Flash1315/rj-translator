@@ -19,6 +19,19 @@ const stage = (s) => self.postMessage({ type: 'stage', stage: s });
 
 let asr = null, asrInfo = null;
 let mt = null, mtInfo = null;
+let tts = null, ttsInfo = null;
+async function loadTts({ model }) {
+  if (tts && ttsInfo?.model === model) return ttsInfo;
+  if (tts) { try { await tts.dispose(); } catch {} tts = null; }
+  setOrt(false);
+  stage('tts:load');
+  tts = await pipeline('text-to-speech', model, { device: 'wasm', dtype: 'q8', progress_callback: progress('tts') });
+  stage('tts:warmup');
+  const t = performance.now();
+  await tts('ok');
+  ttsInfo = { model, warm: Math.round(performance.now() - t) };
+  return ttsInfo;
+}
 let chain = Promise.resolve();
 const queue = fn => (chain = chain.then(fn, fn));
 
@@ -96,6 +109,15 @@ self.onmessage = (ev) => {
       } else if (m.type === 'loadMt') {
         const info = await loadMt(m);
         post({ type: 'ready', what: 'mt', info });
+      } else if (m.type === 'loadTts') {
+        const info = await loadTts(m);
+        post({ type: 'ready', what: 'tts', info });
+      } else if (m.type === 'tts') {
+        if (!tts) throw new Error('Модель голоса не загружена');
+        const t = performance.now();
+        const out = await tts(m.text);
+        const audio = out.audio instanceof Float32Array ? out.audio : Float32Array.from(out.audio);
+        self.postMessage({ type: 'ttsResult', id: m.id, audio, sr: out.sampling_rate, ms: Math.round(performance.now() - t) }, [audio.buffer]);
       } else if (m.type === 'asr') {
         if (!asr) throw new Error('Модель распознавания не загружена');
         const t = performance.now();

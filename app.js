@@ -3,13 +3,14 @@ import qrcode from './lib/qrcode.mjs';
 const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
 const LANG = { en: { name: 'English', bcp: 'en-US', whisper: 'en' }, ru: { name: 'Русский', bcp: 'ru-RU', whisper: 'ru' } };
+const TTS_MODELS = { en: 'Xenova/mms-tts-eng', ru: 'Xenova/mms-tts-rus' };
 const MT_MODELS = {
   opus: { en: 'Xenova/opus-mt-en-ru', ru: 'Xenova/opus-mt-ru-en' },
   nllb: { en: 'Xenova/nllb-200-distilled-600M', ru: 'Xenova/nllb-200-distilled-600M' },
 };
 
 // ---------- настройки ----------
-const S_KEYS = ['myLang', 'mode', 'audioMode', 'engine', 'whisperModel', 'compute', 'mtModel', 'silence', 'sens', 'rate', 'micSel'];
+const S_KEYS = ['myLang', 'mode', 'audioMode', 'engine', 'whisperModel', 'compute', 'mtModel', 'voice', 'silence', 'sens', 'rate', 'micSel'];
 const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const cfg = {};
 function loadCfg() {
@@ -40,7 +41,7 @@ let crashNote = '';
 const STAGES = { load: 'скачивание и запуск модели', warmup: 'пробный прогон' };
 function stageName(s) {
   const [what, dev, st] = s.split(':');
-  return (what === 'asr' ? 'распознавание' : 'перевод') + (st ? ` (${dev === 'webgpu' ? 'видеокарта' : 'процессор'})` : '') + ' — ' + (STAGES[st || dev] || s);
+  return ({ asr: 'распознавание', mt: 'перевод', tts: 'голос' }[what] || what) + (st ? ` (${dev === 'webgpu' ? 'видеокарта' : 'процессор'})` : '') + ' — ' + (STAGES[st || dev] || s);
 }
 function saveCfg() { try { localStorage.setItem('rjt-cfg', JSON.stringify(cfg)); } catch {} }
 function showVals() {
@@ -50,7 +51,7 @@ const other = (l) => (l === 'en' ? 'ru' : 'en');
 function onCfg(k) {
   showVals();
   $('pairCard').hidden = cfg.mode !== 'pair';
-  if (['myLang', 'engine', 'whisperModel', 'mtModel', 'compute'].includes(k)) { ready.asr = ready.mt = false; renderChecks(); }
+  if (['myLang', 'engine', 'whisperModel', 'mtModel', 'compute', 'mode', 'voice'].includes(k)) { ready.asr = ready.mt = ready.tts = false; renderChecks(); }
   if (k === 'micSel' && micStream) openMic();
 }
 
@@ -66,7 +67,7 @@ function netStatus() {
 const worker = new Worker('./worker.js', { type: 'module' });
 const pending = new Map();
 let reqId = 0;
-const ready = { asr: false, mt: false, asrInfo: null, mtInfo: null, sys: null, voice: null };
+const ready = { asr: false, mt: false, tts: false, asrInfo: null, mtInfo: null, ttsInfo: null, sys: null, voice: null };
 const dlFiles = new Map();
 worker.onmessage = (ev) => {
   const m = ev.data;
@@ -79,10 +80,10 @@ worker.onmessage = (ev) => {
   } else if (m.type === 'ready') {
     ready[m.what] = true; ready[m.what + 'Info'] = m.info; renderChecks();
     pending.get('load-' + m.what)?.res(m.info); pending.delete('load-' + m.what);
-  } else if (m.type === 'asrResult' || m.type === 'mtResult') {
+  } else if (m.type === 'asrResult' || m.type === 'mtResult' || m.type === 'ttsResult') {
     pending.get(m.id)?.res(m); pending.delete(m.id);
   } else if (m.type === 'error') {
-    const key = m.id ?? ('load-' + (m.what === 'loadAsr' ? 'asr' : m.what === 'loadMt' ? 'mt' : m.what));
+    const key = m.id ?? ('load-' + ({ loadAsr: 'asr', loadMt: 'mt', loadTts: 'tts' }[m.what] || m.what));
     const p = pending.get(key);
     if (p) { p.rej(new Error(m.message)); pending.delete(key); } else note('Ошибка: ' + m.message);
   }
@@ -107,8 +108,13 @@ function renderChecks() {
     li.push(`<li>${ready.sys === 'available' ? '✅' : (SR ? '⚠️' : '⬜')} Системное распознавание (${LANG[my].name}): ${esc(ready.sys || 'не проверено')}</li>`);
   }
   li.push(`<li>${ready.mt ? '✅' : '⬜'} Перевод ${my.toUpperCase()}→${to.toUpperCase()}${ready.mtInfo ? ` — прогрев ${ready.mtInfo.warm} мс` : ''}</li>`);
-  const v = pickVoice(to);
-  li.push(`<li>${v ? '✅' : '⚠️'} Голос для ${LANG[to].name}: ${v ? esc(v.name) + (v.localService ? ' (на устройстве)' : ' (может требовать интернет)') : 'не найден — установите голос в настройках телефона'}</li>`);
+  const hear = hearLang();
+  if (cfg.voice === 'mms') {
+    li.push(`<li>${ready.tts ? '✅' : '⬜'} Голос ${LANG[hear].name} (встроенная модель)${ready.ttsInfo ? ` — прогрев ${ready.ttsInfo.warm} мс` : ''}</li>`);
+  } else {
+    const v = pickVoice(hear);
+    li.push(`<li>${v ? '✅' : '⚠️'} Системный голос ${LANG[hear].name}: ${v ? esc(v.name) + (v.localService ? ' (на устройстве)' : ' (может требовать интернет)') : 'не найден'}</li>`);
+  }
   li.push(`<li class="hint">Хранилище: ${persistInfo}</li>`);
   $('checks').innerHTML = li.join('');
 }
@@ -138,6 +144,7 @@ async function loadModels() {
         await load('mt', { type: 'loadMt', model: MT_MODELS.nllb[my], from: my, to });
       } else throw e;
     }
+    if (cfg.voice === 'mms') await load('tts', { type: 'loadTts', model: TTS_MODELS[hearLang()] });
     setLoad('Модели готовы ✓');
     try { localStorage.setItem('rjt-loaded', '1'); } catch {}
   } catch (e) {
@@ -146,6 +153,8 @@ async function loadModels() {
 }
 
 // ---------- голос (TTS) ----------
+// на каком языке этот телефон озвучивает: в паре — свой язык (переводы от собеседника), один телефон — перевод своей речи
+function hearLang() { return cfg.mode === 'solo' ? other(cfg.myLang) : cfg.myLang; }
 let voices = [];
 function initVoices() {
   try {
@@ -158,23 +167,64 @@ function pickVoice(lang) {
   return list.find(v => v.localService && v.default) || list.find(v => v.localService) || list[0] || null;
 }
 let ttsActive = false, ttsCount = 0, peerTts = false, muteUntil = 0;
+function ttsBegin() { ttsCount++; ttsActive = true; sendPeer({ type: 'tts', on: true }); updateState(); }
+function ttsEnd() {
+  ttsCount = Math.max(0, ttsCount - 1); ttsActive = ttsCount > 0;
+  if (!ttsActive) { muteUntil = now() + 300; sendPeer({ type: 'tts', on: false }); }
+  updateState();
+}
+function ensureCtx() {
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state !== 'running') actx.resume().catch(() => {});
+  return actx;
+}
+// очередь воспроизведения встроенного голоса
+let playChain = Promise.resolve();
 function speak(text, lang) {
-  ttsCount++; ttsActive = true; sendPeer({ type: 'tts', on: true }); updateState();
+  if (cfg.voice === 'mms' && ready.tts) return speakMms(text);
+  return speakSystem(text, lang);
+}
+function speakMms(text) {
+  ttsBegin();
+  const t0 = now();
+  const synth = call({ type: 'tts', text });
+  const p = playChain.then(async () => {
+    let started = null;
+    try {
+      const r = await synth;
+      const ctx = ensureCtx();
+      const iosPause = IS_IOS && cfg.audioMode === 'speaker' && micStream;
+      if (iosPause) closeMic(); // iPhone: отпускаем микрофон, чтобы звук шёл в громкий динамик
+      const buf = ctx.createBuffer(1, r.audio.length, r.sr);
+      buf.copyToChannel(r.audio, 0);
+      const src = ctx.createBufferSource();
+      src.buffer = buf; src.playbackRate.value = +cfg.rate;
+      src.connect(ctx.destination);
+      await new Promise((res) => { src.onended = res; src.start(); started = now(); setTimeout(res, buf.duration * 1000 / +cfg.rate + 1500); });
+      if (iosPause && running && cfg.engine === 'whisper') await openMic();
+    } catch (e) { note('Голос: ' + e.message); }
+    ttsEnd();
+    return started ? Math.round(started - t0) : null;
+  });
+  playChain = p.catch(() => {});
+  return p;
+}
+function speakSystem(text, lang) {
+  ttsBegin();
   return new Promise((resolve) => {
     const u = new SpeechSynthesisUtterance(text);
     u.lang = LANG[lang].bcp;
     const v = pickVoice(lang); if (v) u.voice = v;
     u.rate = +cfg.rate;
-    const t0 = now(); let started = 0, done = false;
+    const t0 = now(); let started = 0, done = false, errCode = '';
     const fin = () => {
       if (done) return; done = true;
-      ttsCount = Math.max(0, ttsCount - 1); ttsActive = ttsCount > 0;
-      if (!ttsActive) { muteUntil = now() + 300; sendPeer({ type: 'tts', on: false }); }
-      updateState();
+      ttsEnd();
+      if (!started) note('Системный голос не зазвучал' + (errCode ? ': ' + errCode : '') + '. Попробуйте «Голос: встроенная модель».');
       resolve(started ? Math.round(started - t0) : null);
     };
     u.onstart = () => { started = now(); };
-    u.onend = fin; u.onerror = fin;
+    u.onend = fin; u.onerror = (e) => { errCode = e.error || 'ошибка'; fin(); };
     // запасной таймер: на некоторых Android onend не приходит
     setTimeout(fin, 3000 + text.length * 120 / u.rate);
     speechSynthesis.speak(u);
@@ -191,6 +241,11 @@ async function listMics() {
     if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
   } catch {}
 }
+function closeMic() {
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  micStream = null;
+  if (proc) { try { proc.disconnect(); } catch {} proc = null; }
+}
 async function openMic() {
   if (micStream) micStream.getTracks().forEach(t => t.stop());
   const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
@@ -202,8 +257,8 @@ async function openMic() {
     note('Микрофон недоступен: ' + e.message); return;
   }
   await listMics();
-  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
-  if (actx.state === 'suspended') await actx.resume();
+  ensureCtx();
+  if (actx.state === 'suspended') await actx.resume().catch(() => {});
   if (proc) { try { proc.disconnect(); } catch {} }
   const src = actx.createMediaStreamSource(micStream);
   proc = actx.createScriptProcessor(1024, 1, 1);
@@ -389,11 +444,13 @@ async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request(
 document.addEventListener('visibilitychange', () => { if (running && document.visibilityState === 'visible') keepAwake(); });
 async function start() {
   // разблокировка голоса на iOS — только из нажатия
-  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch {}
-  if (actx?.state === 'suspended') await actx.resume();
+  try { const u = new SpeechSynthesisUtterance('.'); u.volume = 0; speechSynthesis.speak(u); } catch {}
+  ensureCtx();
+  // короткая тишина, чтобы iPhone разрешил звук
+  try { const b = actx.createBuffer(1, 1, 22050), s = actx.createBufferSource(); s.buffer = b; s.connect(actx.destination); s.start(); } catch {}
   if (cfg.engine === 'whisper' && !micStream) await openMic();
   if (cfg.engine === 'whisper' && !ready.asr) { note('Сначала загрузите модели'); return; }
-  if (!ready.mt) { note('Сначала загрузите модели'); return; }
+  if (!ready.mt || (cfg.voice === 'mms' && !ready.tts)) { note('Сначала загрузите модели'); return; }
   if (cfg.mode === 'pair' && dc?.readyState !== 'open') note('Связи с другим телефоном нет — фразы не будут доставлены, пока не подключитесь.');
   running = true; resetVad(); keepAwake();
   if (cfg.engine === 'system') {
@@ -555,6 +612,15 @@ async function scan() {
 loadCfg(); saveCfg(); onCfg(); netStatus(); if (crashNote) note(crashNote); initVoices(); renderChecks(); peerStatus(); updateState();
 addEventListener('online', netStatus); addEventListener('offline', netStatus);
 $('startBtn').onclick = () => (running ? stop() : start());
+$('testVoice').onclick = async () => {
+  ensureCtx();
+  try { const b = actx.createBuffer(1, 1, 22050), s = actx.createBufferSource(); s.buffer = b; s.connect(actx.destination); s.start(); } catch {}
+  const lang = hearLang();
+  const text = lang === 'ru' ? 'Проверка голоса. Повернитесь налево.' : 'Voice check. Turn left.';
+  if (cfg.voice === 'mms' && !ready.tts) { note('Встроенный голос ещё не загружен — нажмите «Скачать модели»'); return; }
+  const ms = await speak(text, lang);
+  note(`Проверка голоса (${cfg.voice === 'mms' ? 'встроенная модель' : 'системный'}, ${LANG[lang].name}): ${ms != null ? 'зазвучал через ' + ms + ' мс' : 'не зазвучал'}${actx ? ', аудио: ' + actx.state : ''}`);
+};
 $('micBtn').onclick = openMic;
 $('loadBtn').onclick = loadModels;
 $('hostBtn').onclick = host;

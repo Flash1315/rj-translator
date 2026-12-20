@@ -27,6 +27,7 @@
     <div class="meter"><div id="level"></div><div id="thr"></div></div>
     <div id="interim" class="interim"></div>
     <button id="startBtn" class="big">▶ Старт</button>
+    <button id="testVoice" class="ghost">🔊 Проверить голос</button>
     <div id="log" class="log"></div>
   </section>
 
@@ -102,6 +103,12 @@
     </label>
     <label>Чувствительность микрофона: <b id="sensVal"></b>
       <input id="sens" type="range" min="1" max="10" step="1" value="5">
+    </label>
+    <label>Голос
+      <select id="voice">
+        <option value="mms">Встроенная модель (офлайн, через аудио)</option>
+        <option value="system">Системный голос телефона</option>
+      </select>
     </label>
     <label>Скорость голоса: <b id="rateVal"></b>
       <input id="rate" type="range" min="0.8" max="1.8" step="0.1" value="1.1">
