@@ -21,7 +21,8 @@ function loadCfg() {
   try {
     if (localStorage.getItem('rjt-loading')) {
       localStorage.removeItem('rjt-loading'); localStorage.removeItem('rjt-loaded');
-      crashNote = 'Прошлая загрузка моделей оборвалась (скорее всего, не хватило памяти). Включил облегчённый режим: Whisper tiny, процессор, перевод Opus-MT.';
+      const st = localStorage.getItem('rjt-stage') || '';
+      crashNote = `Прошлая загрузка моделей оборвалась на этапе «${st ? stageName(st) : 'до начала'}» (скорее всего, не хватило памяти). Включил облегчённый режим: Whisper tiny, процессор, перевод Opus-MT.`;
       saved.whisperModel = 'onnx-community/whisper-tiny'; saved.compute = 'wasm'; saved.mtModel = 'opus';
     }
   } catch {}
@@ -36,6 +37,11 @@ function loadCfg() {
   showVals();
 }
 let crashNote = '';
+const STAGES = { load: 'скачивание и запуск модели', warmup: 'пробный прогон' };
+function stageName(s) {
+  const [what, dev, st] = s.split(':');
+  return (what === 'asr' ? 'распознавание' : 'перевод') + (st ? ` (${dev === 'webgpu' ? 'видеокарта' : 'процессор'})` : '') + ' — ' + (STAGES[st || dev] || s);
+}
 function saveCfg() { try { localStorage.setItem('rjt-cfg', JSON.stringify(cfg)); } catch {} }
 function showVals() {
   $('silVal').textContent = cfg.silence; $('sensVal').textContent = cfg.sens; $('rateVal').textContent = cfg.rate;
@@ -64,6 +70,7 @@ const ready = { asr: false, mt: false, asrInfo: null, mtInfo: null, sys: null, v
 const dlFiles = new Map();
 worker.onmessage = (ev) => {
   const m = ev.data;
+  if (m.type === 'stage') { try { localStorage.setItem('rjt-stage', m.stage); } catch {} setLoad('Этап: ' + stageName(m.stage)); return; }
   if (m.type === 'progress') {
     if (m.total) dlFiles.set(m.what + m.file, [m.loaded, m.total]);
     let a = 0, b = 0; for (const [x, y] of dlFiles.values()) { a += x; b += y; }
@@ -97,7 +104,7 @@ function renderChecks() {
   if (cfg.engine === 'whisper') {
     li.push(`<li>${ready.asr ? '✅' : '⬜'} Распознавание Whisper (${LANG[my].name})${ready.asrInfo ? ` — ${ready.asrInfo.device}, прогрев ${ready.asrInfo.warm} мс` : ''}</li>`);
   } else {
-    li.push(`<li>${ready.sys === 'available' ? '✅' : '⬜'} Системное распознавание (${LANG[my].name}): ${esc(ready.sys || 'не проверено')}</li>`);
+    li.push(`<li>${ready.sys === 'available' ? '✅' : (SR ? '⚠️' : '⬜')} Системное распознавание (${LANG[my].name}): ${esc(ready.sys || 'не проверено')}</li>`);
   }
   li.push(`<li>${ready.mt ? '✅' : '⬜'} Перевод ${my.toUpperCase()}→${to.toUpperCase()}${ready.mtInfo ? ` — прогрев ${ready.mtInfo.warm} мс` : ''}</li>`);
   const v = pickVoice(to);
@@ -112,7 +119,7 @@ function setLoad(t) { loadText = t; const el = $('loadStatus'); if (el) el.textC
 async function loadModels() {
   $('loadBtn').disabled = true; dlFiles.clear(); $('dl').style.width = '0';
   const my = cfg.myLang, to = other(my);
-  try { localStorage.setItem('rjt-loading', '1'); } catch {}
+  try { localStorage.setItem('rjt-loading', '1'); localStorage.removeItem('rjt-stage'); } catch {}
   try {
     try { if (navigator.storage?.persist) persistInfo = (await navigator.storage.persist()) ? 'закреплено' : 'может очищаться браузером'; } catch {}
     try { const e = await navigator.storage?.estimate?.(); if (e) persistInfo += `, занято ${(e.usage / 1e6).toFixed(0)} МБ`; } catch {}
@@ -271,7 +278,7 @@ let rec = null, lastInterim = 0, sysPhraseStart = 0;
 async function checkSystemAsr(install) {
   const lang = LANG[cfg.myLang].bcp;
   if (!SR) { ready.sys = 'не поддерживается этим браузером'; return; }
-  if (!SR.available) { ready.sys = 'офлайн-режим не поддерживается (нужен свежий Chrome на Android)'; return; }
+  if (!SR.available) { ready.sys = 'есть, но браузер не сообщает, работает ли офлайн — проверьте с выключенным интернетом'; return; }
   try {
     let st = await SR.available({ langs: [lang], processLocally: true });
     if (st === 'downloadable' && install) { ready.sys = 'скачиваю языковой пакет…'; renderChecks(); await SR.install({ langs: [lang], processLocally: true }); st = await SR.available({ langs: [lang], processLocally: true }); }
@@ -282,7 +289,7 @@ function startSys() {
   if (!SR) return note('Системное распознавание недоступно');
   rec = new SR();
   rec.lang = LANG[cfg.myLang].bcp; rec.continuous = true; rec.interimResults = true;
-  try { rec.processLocally = true; } catch {}
+  if (SR.available) { try { rec.processLocally = true; } catch {} }
   rec.onresult = (e) => {
     let interim = '';
     for (let i = e.resultIndex; i < e.results.length; i++) {

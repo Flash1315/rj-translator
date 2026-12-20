@@ -4,14 +4,18 @@ import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transfo
 const LIB = new URL('./lib/', self.location.href).href;
 env.allowLocalModels = false;
 env.useWasmCache = false; // wasm уже кэширует service worker
-{
+try { env.backends.onnx.wasm.numThreads = 1; } catch {}
+let ortInit = false;
+// Выбор сборки ONNX Runtime до первого запуска: для процессора — облегчённая (меньше памяти),
+// для видеокарты — asyncify.
+function setOrt(gpu) {
+  if (ortInit) return; ortInit = true;
   const w = env.backends.onnx.wasm;
-  const old = w.wasmPaths;
-  const plain = old && typeof old === 'object' && old.mjs && !String(old.mjs).includes('asyncify');
-  w.wasmPaths = plain
-    ? { mjs: LIB + 'ort-wasm-simd-threaded.mjs', wasm: LIB + 'ort-wasm-simd-threaded.wasm' }
-    : { mjs: LIB + 'ort-wasm-simd-threaded.asyncify.mjs', wasm: LIB + 'ort-wasm-simd-threaded.asyncify.wasm' };
+  w.wasmPaths = gpu
+    ? { mjs: LIB + 'ort-wasm-simd-threaded.asyncify.mjs', wasm: LIB + 'ort-wasm-simd-threaded.asyncify.wasm' }
+    : { mjs: LIB + 'ort-wasm-simd-threaded.mjs', wasm: LIB + 'ort-wasm-simd-threaded.wasm' };
 }
+const stage = (s) => self.postMessage({ type: 'stage', stage: s });
 
 let asr = null, asrInfo = null;
 let mt = null, mtInfo = null;
@@ -42,10 +46,13 @@ async function loadAsr({ model, device }) {
        { device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' } }]
     : [{ device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' } }];
   let lastErr;
+  setOrt(tryGpu);
   for (const a of attempts) {
     try {
+      stage('asr:' + a.device + ':load');
       asr = await pipeline('automatic-speech-recognition', model, { ...a, progress_callback: progress('asr') });
       // прогрев: первый вызов компилирует шейдеры/графы
+      stage('asr:' + a.device + ':warmup');
       const t = performance.now();
       await asr(new Float32Array(16000), { language: 'en', task: 'transcribe' });
       asrInfo = { model, req: device, device: a.device, warm: Math.round(performance.now() - t) };
@@ -60,8 +67,11 @@ async function loadMt({ model, from, to }) {
   const key = model + from + to;
   if (mt && mtInfo?.key === key) return mtInfo;
   if (mt) { try { await mt.dispose(); } catch {} mt = null; }
+  setOrt(false);
+  stage('mt:load');
   mt = await pipeline('translation', model, { device: 'wasm', dtype: 'q8', progress_callback: progress('mt') });
   mtInfo = { key, model, from, to, nllb: /nllb/i.test(model) };
+  stage('mt:warmup');
   const t = performance.now();
   await runMt('Hello');
   mtInfo.warm = Math.round(performance.now() - t);
